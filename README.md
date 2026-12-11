@@ -57,9 +57,69 @@ and `QueryInterface` do not negotiate method order: an existing binary uses
 the slot offsets compiled from its header. A server exposing a different
 method at slot 5 under this same IID would therefore dispatch the caller's
 `GetSize` call to that other method. Compatible signatures could yield a wrong
-result; incompatible signatures could corrupt memory or crash. That is a
-contract violation, not something a normal MSVC compiler change does on its
-own. Changing an interface layout requires a new IID.
+result; incompatible signatures could corrupt memory or crash. Changing an
+interface layout requires a new IID. See the hypothetical scenario below.
+
+## Hypothetical scenario (not in this repository)
+
+This section is a thought experiment only. Nothing in this repository is
+upgraded, and no alternate IDL, callee, or build exists here.
+
+Suppose a future MSVC toolset release came with a callee change that inserted
+a method into the middle of `IByteBuffer` while keeping the same IID. For
+example, the callee's copy of the IDL might become:
+
+```idl
+[ object, local, uuid(39D594BC-7BC8-49F2-9188-E6A01B723285), pointer_default(unique) ]
+interface IByteBuffer : IUnknown
+{
+    HRESULT Read(...);
+    HRESULT Write(...);
+    HRESULT Clear();                     // inserted mid-interface
+    HRESULT GetSize([out] ULONG *size);  // moved from slot 5 to slot 6
+};
+```
+
+Suppose only the callee (`buffer.dll`) were rebuilt with that toolset and IDL.
+The caller (`caller.exe`) would still be built from the current toolset and the
+current IDL. The two vtables would then disagree:
+
+| Slot | Caller expects (current IDL) | Callee provides (hypothetical IDL) |
+|---|---|---|
+| 0-2 | `IUnknown` | `IUnknown` |
+| 3 | `Read` | `Read` |
+| 4 | `Write` | `Write` |
+| 5 | `GetSize(ULONG*)` | `Clear()` |
+| 6 | (none) | `GetSize(ULONG*)` |
+
+### What would happen at runtime
+
+1. `DllGetClassObject`, `CreateInstance`, and `QueryInterface(IID_IByteBuffer)`
+   all succeed, because the IID did not change.
+2. `Write` (slot 4) still works.
+3. The caller's `buffer->lpVtbl->GetSize(buffer, &size)` is compiled as "call
+   the function pointer at slot 5". In the callee that slot is `Clear`, so the
+   buffer is erased, `S_OK` is returned, and `size` is never written.
+4. The caller prints `GetSize (vtable slot 5): 0; expected: 16` and reports a
+   failure. There is no crash. This is silent wrong behaviour: the data was
+   destroyed by a call that was meant to be read-only.
+
+If the inserted method had a signature that did not match the slot (for
+example one that writes through a pointer argument the caller never passed),
+the same mismatch could corrupt memory or crash instead.
+
+### Why nothing would fail at build time
+
+- Each project runs MIDL on its own copy of the IDL and compiles on its own.
+  Neither one sees the other's generated header.
+- COM vtable calls are indirect calls through a function-pointer table. The
+  caller imports no symbol for `GetSize`, so the linker has nothing to check.
+- The only runtime identity check is the IID, and that stays the same.
+- The caller's `C_ASSERT` checks the caller's own generated header, which still
+  puts `GetSize` at slot 5.
+
+COM's own rule (an IID names an immutable layout, so a changed interface needs
+a new IID such as `IByteBuffer2`) exists to prevent exactly this mismatch.
 
 ## Build and run
 
