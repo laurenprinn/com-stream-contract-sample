@@ -1,0 +1,24 @@
+import "unknwn.idl";
+
+[
+    object,
+    local,
+    uuid(39D594BC-7BC8-49F2-9188-E6A01B723285),
+    pointer_default(unique)
+]
+interface IByteBuffer : IUnknown
+{
+    HRESULT Read(
+        [in] ULONG offset,
+        [in] ULONG count,
+        [out, size_is(count)] BYTE *buffer,
+        [out] ULONG *read);
+
+    HRESULT Write(
+        [in] ULONG offset,
+        [in] ULONG count,
+        [in, size_is(count)] const BYTE *buffer,
+        [out] ULONG *written);
+
+    HRESULT GetSize([out] ULONG *size);
+};
